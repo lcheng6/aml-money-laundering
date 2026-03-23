@@ -14,7 +14,7 @@ def tear_down():
     shutil.rmtree(temp_directory)
   except:
     pass
-  _ = sql("DROP DATABASE IF EXISTS {} CASCADE".format(database_name))
+  _ = sql("DROP DATABASE IF EXISTS {} CASCADE".format(f"{SCHEMA}.{DATABASE}"))
   dbutils.fs.rm(home_directory, True)
 
 # COMMAND ----------
@@ -31,10 +31,16 @@ home_directory = '/home/{}/aml'.format(username)
 dbutils.fs.mkdirs(home_directory)
 
 # Please replace this cell should you want to store data somewhere else.
-database_name = '{}_aml'.format(re.sub('\W', '_', username))
+# database_name = '{}_aml'.format(re.sub('\W', '_', username))
+SCHEMA = "liangcheng_dev"
+DATABASE = "aml"
 
 # Where we might store temporary data on local disk
 temp_directory = "/tmp/{}/aml".format(username)
+
+# COMMAND ----------
+
+temp_directory
 
 # COMMAND ----------
 
@@ -42,7 +48,7 @@ tear_down()
 
 # COMMAND ----------
 
-_ = sql(f"CREATE DATABASE IF NOT EXISTS {database_name} LOCATION '{home_directory}'")
+_ = sql(f"CREATE DATABASE IF NOT EXISTS {SCHEMA}.{DATABASE}")
 Path(temp_directory).mkdir(parents=True, exist_ok=True)
 
 # COMMAND ----------
@@ -50,21 +56,27 @@ Path(temp_directory).mkdir(parents=True, exist_ok=True)
 import re
 
 config = {
-  'db_transactions': f"{database_name}.transactions",
-  'db_entities': f"{database_name}.entities",
-  'db_dedupe': f"{database_name}.dedupe",
-  'db_synth_scores': f"{database_name}.synth_scores",
-  'db_structuring': f"{database_name}.structuring",
-  'db_structuring_levels': f"{database_name}.structuring_levels",
-  'db_roundtrips': f"{database_name}.roundtrips",
-  'db_risk_propagation': f"{database_name}.risk_propagation",
-  'db_streetview': f"{database_name}.streetview",
-  'db_dedupe_records': f"{database_name}.dedupe_splink",
+  'db_transactions': f"{SCHEMA}.{DATABASE}.transactions",
+  'db_entities': f"{SCHEMA}.{DATABASE}.entities",
+  'db_dedupe': f"{SCHEMA}.{DATABASE}.dedupe",
+  'db_synth_scores': f"{SCHEMA}.{DATABASE}.synth_scores",
+  'db_structuring': f"{SCHEMA}.{DATABASE}.structuring",
+  'db_structuring_levels': f"{SCHEMA}.{DATABASE}.structuring_levels",
+  'db_roundtrips': f"{SCHEMA}.{DATABASE}.roundtrips",
+  'db_risk_propagation': f"{SCHEMA}.{DATABASE}.risk_propagation",
+  'db_streetview': f"{SCHEMA}.{DATABASE}.streetview",
+  'db_dedupe_records': f"{SCHEMA}.{DATABASE}.dedupe_splink",
 }
 
 # COMMAND ----------
 
-tables = set(sql("SHOW TABLES IN {}".format(database_name)).toPandas().set_index("tableName").index)
+# MAGIC %sql
+# MAGIC SELECT *
+# MAGIC FROM parquet.`s3://db-gtm-industry-solutions/data/fsi/aml_introduction/txns.parquet`;
+
+# COMMAND ----------
+
+tables = set(sql("SHOW TABLES IN {}".format(f"{SCHEMA}.{DATABASE}")).toPandas().set_index("tableName").index)
 
 if len(tables) == 0:
   
