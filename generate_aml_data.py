@@ -243,19 +243,66 @@ for _ in range(N_ROUNDTRIP_PATTERNS * 5):
 print(f"  {rt_count} round-trip cycles embedded")
 
 # ── 2d. PEP-connected transactions (risk propagation seed) ───────────────────
-print("Embedding PEP transactions…")
+# Create multi-hop chains from each PEP so Pregel propagation (3 iterations,
+# halving risk each hop) produces visible results:  PEP -> A -> B -> C
+# Also add cross-links between neighbors to create a denser subgraph.
+print("Embedding PEP risk-propagation chains…")
+
+N_CHAINS_PER_PEP = 8        # outgoing chains per PEP
+CHAIN_DEPTH      = 3        # hops per chain (matches Pregel maxIter=3)
+N_DIRECT_TXNS_PER_PEP = 15  # additional direct PEP ↔ person transactions
+
+pep_neighborhoods: dict[str, list[str]] = {}  # PEP → list of neighbor IDs
+
 for pep_id in pep_ids:
-    n_txns = random.randint(5, 20)
-    for _ in range(n_txns):
-        direction = random.choice(["out", "in"])
+    neighborhood = set()
+
+    # ── multi-hop chains: PEP → hop1 → hop2 → hop3 ──────────────────────
+    for _ in range(N_CHAINS_PER_PEP):
+        prev = pep_id
+        chain_amt = round(random.uniform(5_000, 80_000), 2)
+        for depth in range(CHAIN_DEPTH):
+            nxt = random.choice(all_person_ids)
+            while nxt == prev or nxt in pep_ids:
+                nxt = random.choice(all_person_ids)
+            # amount decays along the chain (realistic layering)
+            leg_amt = round(chain_amt * random.uniform(0.4, 0.9), 2)
+            new_txn(prev, nxt, leg_amt)
+            chain_amt = leg_amt
+            neighborhood.add(nxt)
+            prev = nxt
+
+    # ── extra direct transactions (both directions) ──────────────────────
+    for _ in range(N_DIRECT_TXNS_PER_PEP):
         other = random.choice(all_person_ids)
         while other == pep_id:
             other = random.choice(all_person_ids)
         amt = round(random.uniform(1_000, 50_000), 2)
-        if direction == "out":
+        if random.random() < 0.5:
             new_txn(pep_id, other, amt)
         else:
             new_txn(other, pep_id, amt)
+        neighborhood.add(other)
+
+    pep_neighborhoods[pep_id] = list(neighborhood)
+
+# ── cross-links between PEP neighbors (inter-customer density) ───────────
+# Entities that transact with the same PEP also transact with each other,
+# creating a denser cluster where risk propagation is clearly visible.
+print("Adding inter-customer transactions in PEP neighborhoods…")
+cross_link_count = 0
+for pep_id, neighbors in pep_neighborhoods.items():
+    if len(neighbors) < 2:
+        continue
+    n_cross = min(len(neighbors) * 2, 40)  # scale with neighborhood size
+    for _ in range(n_cross):
+        a, b = random.sample(neighbors, 2)
+        amt = round(random.uniform(500, 30_000), 2)
+        new_txn(a, b, amt)
+        cross_link_count += 1
+
+print(f"  {len(pep_ids)} PEPs × {N_CHAINS_PER_PEP} chains (depth {CHAIN_DEPTH}) + {N_DIRECT_TXNS_PER_PEP} direct txns each")
+print(f"  {cross_link_count} inter-customer cross-links added")
 
 txns_df = pd.DataFrame(txn_rows)
 print(f"  {len(txns_df)} total transactions")

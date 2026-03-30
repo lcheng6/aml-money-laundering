@@ -7,4 +7,5 @@ dependencies = [
     "faker>=40.11.1",
     "numpy>=2.4.3",
     "pandas>=3.0.1",
+    "pyarrow>=23.0.1",
 ]
