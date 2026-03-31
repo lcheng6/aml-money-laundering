@@ -79,7 +79,7 @@ def make_persons(n):
             "address":      fake.street_address(),
             "email_addr":   fake.email(),
             "phone_number": make_phone(),
-            "risk_score":   round(random.uniform(0.0, 0.15), 4),
+            "risk_score":   0.0,
         })
     return rows
 
@@ -93,7 +93,7 @@ def make_companies(n, id_start=10_000_001):
             "address":      fake.street_address(),
             "email_addr":   fake.company_email(),
             "phone_number": make_phone(),
-            "risk_score":   round(random.uniform(0.0, 0.1), 4),
+            "risk_score":   0.0,
         })
     return rows
 
@@ -107,15 +107,17 @@ entities_df = pd.DataFrame(persons_raw + companies_raw)
 # ── 1a. Assign PEP risk scores ──────────────────────────────────────────────
 pep_indices = random.sample(range(N_PERSONS), N_PEP_ENTITIES)
 for idx in pep_indices:
-    entities_df.loc[idx, "risk_score"] = round(random.uniform(0.8, 1.0), 4)
+    entities_df.loc[idx, "risk_score"] = 1.0
 
 # ── 1b. Synthetic Identity clusters ─────────────────────────────────────────
-# Pick groups of 2–4 persons and make them share 1–3 attributes
-shared_addresses = [fake.street_address() for _ in range(N_SYNTH_ID_CLUSTERS)]
-shared_emails    = [fake.email()          for _ in range(N_SYNTH_ID_CLUSTERS)]
-shared_phones    = [make_phone()          for _ in range(N_SYNTH_ID_CLUSTERS)]
+# Create NEW alias entities for selected persons.  Each alias has a different
+# name but shares 1–3 attributes (address, email, phone) with the real person,
+# simulating someone creating fake identities that still leak linkage to their
+# true identity through shared contact details.
+SYNTH_ID_START = 20_000_001
 
-synth_person_ids = []  # track all persons in synth clusters
+synth_alias_rows = []
+synth_clusters: list[tuple[str, list[str]]] = []  # (real_entity_id, [alias_ids])
 cluster_size_pool = [2, 2, 3, 3, 4]
 
 person_indices = list(range(N_PERSONS))
@@ -124,26 +126,41 @@ used_in_cluster = set()
 for c in range(N_SYNTH_ID_CLUSTERS):
     size = random.choice(cluster_size_pool)
     candidates = [p for p in person_indices if p not in used_in_cluster]
-    if len(candidates) < size:
+    if len(candidates) < 1:
         break
-    cluster = random.sample(candidates, size)
-    used_in_cluster.update(cluster)
-    synth_person_ids.extend(cluster)
+    real_idx = random.choice(candidates)
+    used_in_cluster.add(real_idx)
+    real_row = entities_df.iloc[real_idx]
 
-    # choose which attributes to share (at least 1)
-    share_addr  = random.random() < 0.6
-    share_email = random.random() < 0.6
-    share_phone = random.random() < 0.5
-    if not (share_addr or share_email or share_phone):
-        share_addr = True   # guarantee at least one
+    alias_ids = []
+    for a in range(size):
+        alias_id = str(SYNTH_ID_START + c * 10 + a)
+        # Each alias shares some attributes with the real person
+        share_addr  = random.random() < 0.6
+        share_email = random.random() < 0.5
+        share_phone = random.random() < 0.5
+        if not (share_addr or share_email or share_phone):
+            share_addr = True  # guarantee at least one shared attribute
 
-    for p in cluster:
-        if share_addr:
-            entities_df.loc[p, "address"]      = shared_addresses[c]
-        if share_email:
-            entities_df.loc[p, "email_addr"]   = shared_emails[c]
-        if share_phone:
-            entities_df.loc[p, "phone_number"] = shared_phones[c]
+        synth_alias_rows.append({
+            "entity_id":    alias_id,
+            "name":         fake.name(),
+            "entity_type":  "Person",
+            "address":      real_row["address"] if share_addr else fake.street_address(),
+            "email_addr":   real_row["email_addr"] if share_email else fake.email(),
+            "phone_number": real_row["phone_number"] if share_phone else make_phone(),
+            "risk_score":   0.0,
+        })
+        alias_ids.append(alias_id)
+
+    synth_clusters.append((real_row["entity_id"], alias_ids))
+
+# Add synthetic alias entities to the main DataFrame
+if synth_alias_rows:
+    entities_df = pd.concat([entities_df, pd.DataFrame(synth_alias_rows)], ignore_index=True)
+
+n_synth_aliases = len(synth_alias_rows)
+print(f"  {n_synth_aliases} synthetic alias entities across {len(synth_clusters)} clusters")
 
 # Sprinkle some nulls in attributes (realistic data quality)
 null_frac = 0.05
@@ -151,7 +168,7 @@ for col in ["address", "email_addr", "phone_number"]:
     null_mask = np.random.rand(len(entities_df)) < null_frac
     entities_df.loc[null_mask & (entities_df["entity_type"] == "Person"), col] = None
 
-print(f"  {len(entities_df)} entities  ({N_PERSONS} persons, {N_COMPANIES} companies, {N_PEP_ENTITIES} PEPs)")
+print(f"  {len(entities_df)} entities total ({N_PERSONS} base persons + {n_synth_aliases} aliases, {N_COMPANIES} companies, {N_PEP_ENTITIES} PEPs)")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -248,9 +265,9 @@ print(f"  {rt_count} round-trip cycles embedded")
 # Also add cross-links between neighbors to create a denser subgraph.
 print("Embedding PEP risk-propagation chains…")
 
-N_CHAINS_PER_PEP = 8        # outgoing chains per PEP
+N_CHAINS_PER_PEP = 15       # outgoing chains per PEP
 CHAIN_DEPTH      = 3        # hops per chain (matches Pregel maxIter=3)
-N_DIRECT_TXNS_PER_PEP = 15  # additional direct PEP ↔ person transactions
+N_DIRECT_TXNS_PER_PEP = 30  # additional direct PEP ↔ person transactions
 
 pep_neighborhoods: dict[str, list[str]] = {}  # PEP → list of neighbor IDs
 
@@ -294,7 +311,7 @@ cross_link_count = 0
 for pep_id, neighbors in pep_neighborhoods.items():
     if len(neighbors) < 2:
         continue
-    n_cross = min(len(neighbors) * 2, 40)  # scale with neighborhood size
+    n_cross = min(len(neighbors) * 3, 80)  # scale with neighborhood size
     for _ in range(n_cross):
         a, b = random.sample(neighbors, 2)
         amt = round(random.uniform(500, 30_000), 2)
@@ -303,6 +320,53 @@ for pep_id, neighbors in pep_neighborhoods.items():
 
 print(f"  {len(pep_ids)} PEPs × {N_CHAINS_PER_PEP} chains (depth {CHAIN_DEPTH}) + {N_DIRECT_TXNS_PER_PEP} direct txns each")
 print(f"  {cross_link_count} inter-customer cross-links added")
+
+# ── 2e. Synthetic identity transactions ────────────────────────────────────
+# Aliases transact with other entities to disguise the real person's activity.
+# Some aliases also transact with each other and with the real person.
+print("Embedding synthetic identity transactions…")
+synth_txn_count = 0
+for real_id, alias_ids in synth_clusters:
+    for alias_id in alias_ids:
+        # Each alias makes 3–8 transactions with random entities
+        n_alias_txns = random.randint(3, 8)
+        for _ in range(n_alias_txns):
+            target = random.choice(all_entity_ids)
+            while target == alias_id or target == real_id:
+                target = random.choice(all_entity_ids)
+            amt = round(random.uniform(500, 15_000), 2)
+            if random.random() < 0.7:
+                new_txn(alias_id, target, amt)
+            else:
+                new_txn(target, alias_id, amt)
+            synth_txn_count += 1
+        # Some aliases transact with the real person (risky but realistic)
+        if random.random() < 0.3:
+            amt = round(random.uniform(1_000, 10_000), 2)
+            new_txn(alias_id, real_id, amt)
+            synth_txn_count += 1
+    # Intra-cluster transactions between aliases
+    if len(alias_ids) >= 2:
+        n_intra = random.randint(1, len(alias_ids))
+        for _ in range(n_intra):
+            a, b = random.sample(alias_ids, 2)
+            amt = round(random.uniform(200, 8_000), 2)
+            new_txn(a, b, amt)
+            synth_txn_count += 1
+
+print(f"  {synth_txn_count} synthetic identity transactions")
+
+# ── 2f. Additional inter-customer transactions ─────────────────────────────
+# Create more person-to-person transactions to densify the graph for
+# risk score propagation.
+print("Adding extra inter-customer transactions…")
+N_EXTRA_CUSTOMER_TXNS = 20_000
+for _ in range(N_EXTRA_CUSTOMER_TXNS):
+    a, b = random.sample(all_person_ids, 2)
+    amt = round(np.random.lognormal(mean=7.0, sigma=1.2), 2)
+    new_txn(a, b, amt)
+
+print(f"  {N_EXTRA_CUSTOMER_TXNS} extra inter-customer transactions")
 
 txns_df = pd.DataFrame(txn_rows)
 print(f"  {len(txns_df)} total transactions")
