@@ -56,7 +56,7 @@ N_RANDOM_TXNS = 60_000  # background transactions
 N_SYNTH_ID_CLUSTERS    = 60   # each cluster = 2–4 persons sharing ≥1 attribute
 N_STRUCTURING_PATTERNS = 150  # each = one (a,b,c,d,f,g) chain pair
 N_ROUNDTRIP_PATTERNS   = 100  # each = one 4-node cycle
-N_PEP_ENTITIES         = 30   # politically exposed persons
+N_PEP_ENTITIES         = 8    # politically exposed persons (small fraction with max risk)
 
 OUT_DIR = os.path.join(os.path.dirname(__file__), "output")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -118,7 +118,7 @@ SYNTH_ID_START = 20_000_001
 
 synth_alias_rows = []
 synth_clusters: list[tuple[str, list[str]]] = []  # (real_entity_id, [alias_ids])
-cluster_size_pool = [2, 2, 3, 3, 4]
+cluster_size_pool = [3, 4, 6, 9, 11]
 
 person_indices = list(range(N_PERSONS))
 used_in_cluster = set()
@@ -163,10 +163,20 @@ n_synth_aliases = len(synth_alias_rows)
 print(f"  {n_synth_aliases} synthetic alias entities across {len(synth_clusters)} clusters")
 
 # Sprinkle some nulls in attributes (realistic data quality)
+# BUT protect synthetic identity entities — nulling their shared attributes
+# would break the clusters that the analysis is supposed to detect.
+synth_entity_ids = set()
+for _, alias_ids in synth_clusters:
+    synth_entity_ids.update(alias_ids)
+# Also protect the real persons behind each cluster
+synth_entity_ids.update(real_id for real_id, _ in synth_clusters)
+
 null_frac = 0.05
 for col in ["address", "email_addr", "phone_number"]:
     null_mask = np.random.rand(len(entities_df)) < null_frac
-    entities_df.loc[null_mask & (entities_df["entity_type"] == "Person"), col] = None
+    is_person = entities_df["entity_type"] == "Person"
+    is_synth = entities_df["entity_id"].isin(synth_entity_ids)
+    entities_df.loc[null_mask & is_person & ~is_synth, col] = None
 
 print(f"  {len(entities_df)} entities total ({N_PERSONS} base persons + {n_synth_aliases} aliases, {N_COMPANIES} companies, {N_PEP_ENTITIES} PEPs)")
 
@@ -265,9 +275,9 @@ print(f"  {rt_count} round-trip cycles embedded")
 # Also add cross-links between neighbors to create a denser subgraph.
 print("Embedding PEP risk-propagation chains…")
 
-N_CHAINS_PER_PEP = 15       # outgoing chains per PEP
+N_CHAINS_PER_PEP = 40       # outgoing chains per PEP (more for denser propagation)
 CHAIN_DEPTH      = 3        # hops per chain (matches Pregel maxIter=3)
-N_DIRECT_TXNS_PER_PEP = 30  # additional direct PEP ↔ person transactions
+N_DIRECT_TXNS_PER_PEP = 60  # additional direct PEP ↔ person transactions
 
 pep_neighborhoods: dict[str, list[str]] = {}  # PEP → list of neighbor IDs
 
@@ -311,7 +321,7 @@ cross_link_count = 0
 for pep_id, neighbors in pep_neighborhoods.items():
     if len(neighbors) < 2:
         continue
-    n_cross = min(len(neighbors) * 3, 80)  # scale with neighborhood size
+    n_cross = min(len(neighbors) * 5, 200)  # scale with neighborhood size
     for _ in range(n_cross):
         a, b = random.sample(neighbors, 2)
         amt = round(random.uniform(500, 30_000), 2)
@@ -360,13 +370,32 @@ print(f"  {synth_txn_count} synthetic identity transactions")
 # Create more person-to-person transactions to densify the graph for
 # risk score propagation.
 print("Adding extra inter-customer transactions…")
-N_EXTRA_CUSTOMER_TXNS = 20_000
+N_EXTRA_CUSTOMER_TXNS = 40_000
 for _ in range(N_EXTRA_CUSTOMER_TXNS):
     a, b = random.sample(all_person_ids, 2)
     amt = round(np.random.lognormal(mean=7.0, sigma=1.2), 2)
     new_txn(a, b, amt)
 
 print(f"  {N_EXTRA_CUSTOMER_TXNS} extra inter-customer transactions")
+
+# ── 2g. Repeat-party transactions (relationship density) ─────────────────
+# Create clusters of customers who repeatedly transact with each other.
+# This forms small dense subgraphs that help risk propagation flow through
+# multi-hop connected components rather than sparse one-off edges.
+print("Adding repeat-party relationship clusters…")
+N_RELATIONSHIP_CLUSTERS = 50
+repeat_txn_count = 0
+for _ in range(N_RELATIONSHIP_CLUSTERS):
+    cluster_size = random.randint(4, 8)
+    cluster = random.sample(all_person_ids, cluster_size)
+    n_repeat = random.randint(10, 30)
+    for _ in range(n_repeat):
+        a, b = random.sample(cluster, 2)
+        amt = round(np.random.lognormal(mean=7.0, sigma=1.0), 2)
+        new_txn(a, b, amt)
+        repeat_txn_count += 1
+
+print(f"  {repeat_txn_count} repeat-party transactions across {N_RELATIONSHIP_CLUSTERS} clusters")
 
 txns_df = pd.DataFrame(txn_rows)
 print(f"  {len(txns_df)} total transactions")
