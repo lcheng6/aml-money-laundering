@@ -118,8 +118,8 @@ aml_identity_g = GraphFrame(identity_nodes, identity_edges)
 
 # DBTITLE 1,Using graph properties to add the vertex degree as a property of the vertices then remove non-person nodes with degree 1
 from pyspark.sql.functions import *
-import uuid
-sc.setCheckpointDir('{}/chk_{}'.format(temp_directory, uuid.uuid4().hex))
+checkpoint_dir = '{}/chk'.format(temp_directory)
+sc.setCheckpointDir(checkpoint_dir)
 result = aml_identity_g.degrees
 result = aml_identity_g.vertices.join(result,'id')
 identity_nodes2notpeople = result.filter(col("type") != 'Person').filter(col("degree") != 1)
@@ -141,8 +141,6 @@ aml_identity_g2 = GraphFrame(identity_nodes2, identity_edges)
 
 # COMMAND ----------
 
-import uuid
-sc.setCheckpointDir('{}/chk_{}'.format(temp_directory, uuid.uuid4().hex))
 result = aml_identity_g2.connectedComponents()
 result.select("id", "component", 'type').createOrReplaceTempView("components")
 
@@ -484,3 +482,8 @@ display(
 # MAGIC %md
 # MAGIC ## Closing thoughts
 # MAGIC In this notebook, we gently introduced the concept of network analysis to gain further insights around AML activities. We demonstrated the need to acquire more context around transactions patterns rather than investigating individual transactions in isolation. Although we demonstrated the usefulness of graph theory, we decided to leave the investigation aspect to standard SQL processes in order to democratize the use of network analysis to investigation team with greater domain expertise and oftentimes less SW engineering experience. By building these data assets as new transactions are discovered, engineers and scientists can build simple dashboards for analysts to act upon.
+
+# COMMAND ----------
+
+# DBTITLE 1,Cleanup checkpoint directory
+dbutils.fs.rm(checkpoint_dir, recurse=True)
