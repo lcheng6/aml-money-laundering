@@ -5,11 +5,11 @@
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC 
+# MAGIC
 # MAGIC # Graph patterns 
-# MAGIC 
+# MAGIC
 # MAGIC One of the main data sources which AML analysts will use as part of a case is transaction data. Even though this data is tabular and easily accessible with SQL, it becomes cumbersome to track chains of transactions that are 3 or more layers deep with SQL queries. For this reason, it is important to have a flexible suite of languages and APIs to express simple concepts such as a connected network of suspicious individuals transacting illegally together. Luckily, this is simple to accomplish using [GraphFrames](https://graphframes.github.io/graphframes/docs/_site/index.html), a graph API pre-installed in the Databricks Runtime for Machine Learning. 
-# MAGIC 
+# MAGIC
 # MAGIC We are going to utilize a dataset consisting of transactions as well as entities derived from transactions to detect the presence of these patterns with Spark, GraphFrames, and Delta Lake. The persisted patterns are saved in Delta Lake so that Databricks SQL can be applied on the gold-level aggregated versions of these findings. The core value that the patterns lend is that analysts can consolidate investigations of connected individuals. In each of the scenarios, we will be using the connectivity of individuals using graph analytics - connecting identities in this simple manner means cases can be consolidated to reduce duplication of work and decrease time to resolve cases.
 
 # COMMAND ----------
@@ -20,13 +20,13 @@
 
 # MAGIC %md
 # MAGIC ## Entity Resolution/Synthetic Identity
-# MAGIC 
+# MAGIC
 # MAGIC The existence of synthetic identities can be a cause for alarm. Using graph analysis, all of the entities from our transactions can be analyzed in bulk to detect a risk level. Based on how many connections (i.e. common attributes) exist between entities, we can assign a lower or higher score and create an alert based on high-scoring groups. Below is a basic representation of this idea
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://databricks.com/wp-content/uploads/2021/07/AML-on-Lakehouse-Platform-blog-img-2.jpg" width=550/>
-# MAGIC 
+# MAGIC
 # MAGIC In our analysis, this is done in 3 phases: 
-# MAGIC 
+# MAGIC
 # MAGIC a) Based on the transaction data, extract the entities 
 # MAGIC <br>
 # MAGIC b) Create links between entities based on address, phone number, email 
@@ -37,7 +37,7 @@
 
 # MAGIC %md
 # MAGIC **Using SQL**
-# MAGIC 
+# MAGIC
 # MAGIC Before jumping straight into graph theory, we first want to get a glimpse at our synthetic data set using standard SQL. By joining our dataset by itself, we can easily extract entities sharing a same attribute such as email address. Although feasible for a 1st or 2nd degree connection, deeper insights can only be gained with more advanced network techniques as described later.
 
 # COMMAND ----------
@@ -82,7 +82,7 @@ from graphframes import *
 # DBTITLE 1,Building our graph
 # MAGIC %md
 # MAGIC We build our graph structure where nodes will capture distinct transaction attributes (email/phone/address) and edges the relationships between those attributes. A transaction involving customer A and email address E would connect "node" A with "node" E. Our graph becomes undirected / unweighted network.
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://github.com/stephanieamrivera/upgraded-octo-parakeet/blob/main/slides/AML%20Example%20Graph.png?raw=true" width=850>
 
 # COMMAND ----------
@@ -111,7 +111,7 @@ aml_identity_g = GraphFrame(identity_nodes, identity_edges)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC 
+# MAGIC
 # MAGIC <img src = "https://github.com/stephanieamrivera/upgraded-octo-parakeet/blob/main/slides/AML%20Example%20Graph%20Degrees.png?raw=true" width=850>
 
 # COMMAND ----------
@@ -141,9 +141,9 @@ aml_identity_g2 = GraphFrame(identity_nodes2, identity_edges)
 
 # COMMAND ----------
 
-import uuid
-sc.setCheckpointDir('{}/chk_{}'.format(temp_directory, uuid.uuid4().hex))
-result = aml_identity_g2.connectedComponents()
+# result = aml_identity_g2.connectedComponents()
+# algorithm="graphx"
+result = aml_identity_g2.connectedComponents(algorithm="graphx")
 result.select("id", "component", 'type').createOrReplaceTempView("components")
 
 # COMMAND ----------
@@ -151,6 +151,12 @@ result.select("id", "component", 'type').createOrReplaceTempView("components")
 # DBTITLE 1,Components are the groups of nodes having at least one entity in common
 # MAGIC %sql
 # MAGIC SELECT * FROM components
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC select * from components
+# MAGIC where id in ('49', '2485', 'alawson@example.com')
 
 # COMMAND ----------
 
@@ -184,7 +190,7 @@ result.select("id", "component", 'type').createOrReplaceTempView("components")
 
 # DBTITLE 1,The example graph was also an example of a connected component in the overall graph - Here is that specific component
 # MAGIC %sql
-# MAGIC with example as (select component from ptntl_synthetic_ids WHERE id = "4960")
+# MAGIC with example as (select component from ptntl_synthetic_ids WHERE id = "49")
 # MAGIC select * from ptntl_synthetic_ids WHERE component in (select * from example)
 
 # COMMAND ----------
@@ -209,7 +215,7 @@ ids.createOrReplaceTempView("sus_ids")
 
 # DBTITLE 1,Touching back to our example
 # MAGIC %sql
-# MAGIC select * from sus_ids WHERE component = "68719476738"
+# MAGIC select * from sus_ids WHERE component = "377957122074"
 
 # COMMAND ----------
 
@@ -236,7 +242,7 @@ ids.createOrReplaceTempView("sus_ids")
 
 # DBTITLE 1,Higher score is higher risk
 # MAGIC %sql
-# MAGIC 
+# MAGIC
 # MAGIC SELECT * from entity_synth_scores
 
 # COMMAND ----------
@@ -248,9 +254,9 @@ entity_synth_scores.write.format("delta").mode('overwrite').option("overwriteSch
 
 # MAGIC %md
 # MAGIC ## Structuring/Smurfing
-# MAGIC 
+# MAGIC
 # MAGIC Another common pattern seen often is one called structuring in which multiple entities collude by sending smaller ‘under the radar’ payments to a set of banks, which subsequently route larger aggregate amounts to a final institution on the far right. In this scenario, all parties have stayed underneath the $10,000 amount which would typically flag authorities. Not only is this easily accomplished with graph analytics, but the motif finding technique used can be automated to extend to other permutations of networks to find other alerts in the same way. We represent this technique through the form of a simple graph below
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://databricks.com/wp-content/uploads/2021/07/AML-on-Lakehouse-Platform-blog-img-4.jpg" width="800"/>
 
 # COMMAND ----------
@@ -297,9 +303,9 @@ entity_nodes.createOrReplaceTempView("entity_nodes")
 
 # MAGIC %md
 # MAGIC ### Motifs
-# MAGIC 
+# MAGIC
 # MAGIC Let’s write the basic motif-finding code to detect a possible scenario. 
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://github.com/SpyderRivera/upgraded-octo-parakeet/blob/main/slides/motif.png?raw=true" width="800"/>
 
 # COMMAND ----------
@@ -365,9 +371,9 @@ display(levels)
 
 # MAGIC %md
 # MAGIC ## Round-tripping
-# MAGIC 
+# MAGIC
 # MAGIC There can be several variations of this pattern of money flow, but the basic premise is that the source and the destination are the same. Like the previous ‘structuring’ scenario, a simple motif search can help expose such patterns.
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://brysmiwasb.blob.core.windows.net/demos/aml/RoudTrip.png" width="650"/>
 
 # COMMAND ----------
@@ -408,9 +414,9 @@ display(
 
 # MAGIC %md
 # MAGIC ## Risk score Propagation
-# MAGIC 
+# MAGIC
 # MAGIC The 4th pattern we want to cover here is the perfect definition as to why this problem cannot be addressed through a simple SQL statement. Identified high risk entities (such as poltically exposed person) will have an influence (a network effect) on their circle. The risk score of all the entities that they interact with has to be adjusted to reflect the zone of influence. Using an iterative approach, we can follow the flow of transactions to any given depth and adjust the risk scores of others affected in the network. Luckily, [Pregel API](https://spark.apache.org/docs/latest/graphx-programming-guide.html#pregel-api) was built for that exact purpose. 
-# MAGIC 
+# MAGIC
 # MAGIC <img src="https://brysmiwasb.blob.core.windows.net/demos/aml/pregel.png" width="900"/>
 
 # COMMAND ----------
